@@ -1,0 +1,102 @@
+trigger:
+- main
+
+pool:
+  vmImage: ubuntu-latest
+
+variables:
+  MAVEN_OPTS: "-Dmaven.test.failure.ignore=false"
+
+stages:
+
+# ============================
+# BUILD & UNIT TESTS
+# ============================
+- stage: Build
+  displayName: "Compile + Tests Unitaires"
+  jobs:
+    - job: MavenBuild
+      displayName: "Maven Build + Tests"
+      steps:
+
+        - checkout: self
+
+        # Java 17 déjà installé sur ubuntu-latest
+        - script: java -version
+          displayName: "Check Java"
+
+        - script: mvn -ntp -B clean test
+          displayName: "Maven Build + Tests Unitaires"
+
+        - task: PublishTestResults@2
+          inputs:
+            testResultsFiles: "**/surefire-reports/*.xml"
+            testRunTitle: "Unit Tests"
+          condition: succeededOrFailed()
+
+# ============================
+# E2E SELENIUM TESTS
+# ============================
+- stage: E2E
+  displayName: "Tests End-to-End Selenium"
+  dependsOn: Build
+  jobs:
+    - job: Selenium
+      displayName: "Exécuter Selenium E2E"
+      steps:
+
+        - checkout: self
+
+        # ====================================
+        # INSTALL CHROME + CHROMEDRIVER
+        # ====================================
+        - script: |
+            echo "Installing Google Chrome"
+            wget -q -O chrome.deb https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
+            sudo apt-get update
+            sudo apt-get install -y ./chrome.deb
+            google-chrome --version
+
+            echo "Installing ChromeDriver"
+            CHROME_VERSION=$(google-chrome --version | awk '{print $3}' | cut -d'.' -f1)
+            echo "Chrome major version = $CHROME_VERSION"
+            DRIVER_VERSION=$(curl -s https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions.json | jq -r ".channels.Stable.version")
+            wget -q https://storage.googleapis.com/chrome-for-testing-public/$DRIVER_VERSION/linux64/chromedriver-linux64.zip
+            unzip chromedriver-linux64.zip
+            sudo mv chromedriver-linux64/chromedriver /usr/local/bin/
+            sudo chmod +x /usr/local/bin/chromedriver
+            chromedriver --version
+          displayName: "Install Chrome + ChromeDriver"
+
+        # ====================================
+        # LANCER L’APPLICATION SPRING
+        # ====================================
+        - script: |
+            echo "Starting Spring PetClinic..."
+            mvn -B -ntp spring-boot:run &
+            sleep 20
+            echo "Application should be started"
+          displayName: "Start Spring Application"
+
+        # ====================================
+        # EXÉCUTER TESTS SELENIUM
+        # ====================================
+        - script: |
+            echo "Running Selenium Tests..."
+            mvn -ntp -B -Dtest=*E2E* test
+          displayName: "Run Selenium Tests"
+
+        - task: PublishTestResults@2
+          inputs:
+            testResultsFiles: "**/surefire-reports/*.xml"
+            testRunTitle: "Selenium E2E Tests"
+          condition: succeededOrFailed()
+
+        # ====================================
+        # ARCHIVER LES LOGS + SCREENSHOTS
+        # ====================================
+        - task: PublishBuildArtifacts@1
+          inputs:
+            pathToPublish: "$(System.DefaultWorkingDirectory)"
+            artifactName: "logs-e2e"
+          condition: succeededOrFailed()
